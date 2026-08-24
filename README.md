@@ -129,18 +129,38 @@ cp .env.example .env
 # edite o .env e preencha OPENWEATHER_API_KEY e TELEGRAM_BOT_TOKEN
 
 docker compose up -d
-docker compose logs -f n8n
 ```
 
 Abra <http://localhost:5678> e crie a conta de owner local do n8n.
 
-Nos logs, procure a linha do túnel — algo como:
+#### 3.1 Expor o webhook com uma URL pública
 
-```
-Tunnel URL: https://xxxxx.hooks.n8n.cloud/
+O Telegram Trigger **não funciona em `localhost`**: o Telegram registra um *webhook* e precisa alcançar sua máquina por uma URL pública HTTPS.
+
+> ⚠️ O n8n **1.x** tinha a flag `n8n start --tunnel`. Ela **foi removida no n8n 2.x** — passar `--tunnel` hoje é silenciosamente ignorado e você fica sem túnel nenhum. Por isso o `docker-compose.yml` sobe um serviço `cloudflared` (Quick Tunnel da Cloudflare: gratuito, sem conta).
+
+Pegue a URL gerada:
+
+```bash
+docker compose logs cloudflared | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com'
+# ex.: https://bands-catherine-advice-trails.trycloudflare.com
 ```
 
-É essa URL pública que o Telegram usará para entregar os updates.
+Grave-a no `.env` e recrie o n8n para que ele assuma essa URL base:
+
+```bash
+echo "WEBHOOK_URL=https://sua-url.trycloudflare.com" >> .env
+docker compose up -d n8n
+```
+
+Confirme que o n8n responde pela URL pública:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://sua-url.trycloudflare.com/rest/settings
+# esperado: 200
+```
+
+> **A URL muda a cada restart do `cloudflared`.** Sempre que isso acontecer, repita os dois comandos acima e **reative o Telegram Trigger** para reregistrar o webhook. Para uma URL fixa, veja [Troubleshooting](#-troubleshooting).
 
 ### 4. Cadastrar a credencial do Telegram no n8n
 
@@ -177,7 +197,8 @@ Definidas no `.env` (a partir do `.env.example`) e injetadas no container pelo `
 | Variável | Onde é usada | Obrigatória |
 |---|---|---|
 | `OPENWEATHER_API_KEY` | Nó HTTP Request, via `={{ $env.OPENWEATHER_API_KEY }}` | ✅ |
-| `TELEGRAM_BOT_TOKEN` | Documentação/reprodutibilidade (o nó usa a credencial da UI) | ✅ |
+| `TELEGRAM_BOT_TOKEN` | Documentação/reprodutibilidade e o `getWebhookInfo` do troubleshooting (o nó usa a credencial da UI) | ✅ |
+| `WEBHOOK_URL` | URL pública do túnel — o Telegram entrega os updates aqui | ✅ |
 
 Variáveis de infraestrutura já fixadas no `docker-compose.yml`:
 
@@ -345,14 +366,30 @@ Os únicos resultados aceitáveis são as referências `$env.OPENWEATHER_API_KEY
 |---|---|---|
 | OpenWeather responde `401` e o preview de `$env` vem vazio | `$env` bloqueado (padrão em builds recentes) | Garanta `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` e recrie o container: `docker compose up -d --force-recreate` |
 | OpenWeather responde `401` com a chave preenchida | Chave ainda não ativou | Aguarde (até ~2 h após o cadastro) e teste com o `curl` da seção 1 |
-| O bot não responde a nada | Workflow não está `Active`, ou o webhook não foi registrado | Ative o workflow; confira se o túnel subiu nos logs |
-| O bot parou de responder após `docker compose restart` | `--tunnel` gera uma URL nova a cada restart | Abra o workflow, desative e **reative** o Telegram Trigger para reregistrar o webhook |
+| O bot não responde a nada | Workflow não está `Active`, ou o webhook não foi registrado | Ative o workflow; cheque `getWebhookInfo` (abaixo) |
+| O bot parou de responder após um restart | O Quick Tunnel gera uma URL nova a cada restart do `cloudflared` | Refaça o passo [3.1](#31-expor-o-webhook-com-uma-url-pública) e **reative** o Telegram Trigger |
+| `n8n start --tunnel` não gera URL nenhuma | A flag foi **removida no n8n 2.x** | Use o serviço `cloudflared` do compose (já configurado) |
+| Webhook registrado numa URL antiga | `WEBHOOK_URL` desatualizada no `.env` | Atualize o `.env`, `docker compose up -d n8n` e reative o trigger |
 | Mensagem chega com *"This message was sent automatically with n8n"* | `appendAttribution` ligado | Desative **Append n8n Attribution** nos dois nós Telegram |
 | Cidade homônima errada | A OpenWeather documenta o *state code* apenas para os EUA; no Brasil o `sp` pode ser ignorado | Comportamento da API, não do workflow — se necessário, use coordenadas |
 | Erro de envio com emoji/pontuação | `parse_mode` em `MarkdownV2` | Deixe o `parse_mode` vazio nos nós Telegram |
 | Não consegue fazer login em `http://localhost:5678` | Cookie seguro exigindo HTTPS | `N8N_SECURE_COOKIE=false` (já no compose) |
 
-**Alternativas ao `--tunnel`** (URL estável, recomendado para uso prolongado): Cloudflare Tunnel (`cloudflared`) ou ngrok. Nesse caso, remova o `command: ["start", "--tunnel"]` e defina `WEBHOOK_URL=https://sua-url-publica` no `environment`.
+**Conferir o webhook registrado no Telegram:**
+
+```bash
+source .env
+curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo" | python3 -m json.tool
+```
+
+O campo `url` deve bater com a sua `WEBHOOK_URL` atual. `pending_update_count` alto ou `last_error_message` preenchido indicam que o Telegram está tentando entregar e falhando — normalmente o túnel caiu ou a URL mudou.
+
+**URL fixa** (recomendado para uso prolongado, evita reativar o trigger a cada restart):
+
+- **Cloudflare Tunnel nomeado** — exige conta Cloudflare e um domínio; troque o `command` do serviço `cloudflared` por `tunnel run --token <SEU_TOKEN>`.
+- **ngrok** — o plano gratuito inclui um domínio estático. Substitua o serviço `cloudflared` por `ngrok/ngrok:latest` com `command: http n8n:5678 --url=seu-dominio.ngrok-free.app` e `NGROK_AUTHTOKEN` no `.env`.
+
+Em ambos os casos, `WEBHOOK_URL` passa a ser fixa e você não precisa mais repetir o passo 3.1.
 
 ---
 
@@ -364,6 +401,7 @@ Os únicos resultados aceitáveis são as referências `$env.OPENWEATHER_API_KEY
 4. **Gemini desabilitado por padrão** — o requisito opcional está implementado e documentado, mas o caminho padrão é o Code node determinístico, que roda sem credencial e sem custo.
 5. **`fullResponse` + `neverError` + `onError`** — três camadas para garantir que um 404 chegue ao IF em vez de abortar a execução.
 6. **Self-hosted via Docker** — obrigatório, porque `$env` é bloqueado no n8n Cloud.
+7. **`cloudflared` em vez de `--tunnel`** — o túnel embutido do n8n foi removido na versão 2.x; um Quick Tunnel da Cloudflare cumpre o mesmo papel, sem conta e sem custo.
 
 ---
 
@@ -373,7 +411,7 @@ Os únicos resultados aceitáveis são as referências `$env.OPENWEATHER_API_KEY
 .
 ├── workflow-chatbot-telegram.json   # export do workflow do n8n (sem credenciais)
 ├── workflow-telegram-chatbot.json   # cópia idêntica, nome alternativo do enunciado
-├── docker-compose.yml               # n8n self-hosted com $env habilitado e túnel
+├── docker-compose.yml               # n8n self-hosted ($env habilitado) + cloudflared
 ├── .env.example                     # variáveis esperadas (sem segredos)
 ├── .gitignore                       # ignora .env e n8n_data/
 └── README.md
