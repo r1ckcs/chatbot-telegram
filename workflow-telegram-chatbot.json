@@ -1,0 +1,372 @@
+{
+  "id": "DesafioClima2n8n",
+  "name": "Chatbot Telegram - Clima (OpenWeather)",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        320
+      ],
+      "webhookId": "f0e1d2c3-b4a5-4968-8776-5544332211aa",
+      "credentials": {
+        "telegramApi": {
+          "id": "TELEGRAM_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      },
+      "notes": "Recebe apenas updates do tipo 'message' (mensagens de texto)."
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assign-queue-0001",
+              "name": "queue",
+              "value": "={{ $json.message.text.trim().toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/\\s*,\\s*/g, ',') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Normalizar Entrada (queue)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        320
+      ],
+      "notes": "Grava o texto normalizado na variavel 'queue': trim + minusculas + sem acento + sem espacos ao redor das virgulas."
+    },
+    {
+      "parameters": {
+        "url": "https://api.openweathermap.org/data/2.5/weather",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.queue }}"
+            },
+            {
+              "name": "queue",
+              "value": "={{ $json.queue }}"
+            },
+            {
+              "name": "units",
+              "value": "metric"
+            },
+            {
+              "name": "lang",
+              "value": "pt_br"
+            },
+            {
+              "name": "appid",
+              "value": "={{ $env.OPENWEATHER_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "OpenWeather",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        320
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "fullResponse expoe statusCode/body. neverError evita abortar em 404. A chave vem de $env.OPENWEATHER_API_KEY (nunca hardcoded)."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-status-0001",
+              "leftValue": "={{ $json.statusCode }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-temp-0002",
+              "leftValue": "={{ $json.body.main.temp }}",
+              "rightValue": "",
+              "operator": {
+                "type": "number",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Cidade encontrada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        320
+      ],
+      "notes": "AND: statusCode == 200 E body.main.temp existe."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fallback deterministico: monta a mensagem final sem depender de IA.\n// Extrai body.main.temp, arredonda com Math.round e usa body.name\n// (a API devolve o nome ja acentuado e capitalizado).\n\nreturn $input.all().map((item) => {\n  const body = item.json.body ?? item.json;\n  const cidade = body.name;\n  const temperatura = Math.round(body.main.temp);\n\n  return {\n    json: {\n      cidade,\n      temperatura,\n      descricao: body.weather?.[0]?.description ?? null,\n      message: `\\u{1F324}\\uFE0F A temperatura em ${cidade} \\u00e9 de ${temperatura}\\u00b0C.`,\n      ok: true,\n    },\n  };\n});\n"
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Formatar Mensagem (fallback)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        200
+      ],
+      "notes": "Caminho padrao. Gera a mesma 'message' que o Gemini produziria, de forma deterministica e sem custo."
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Reescreva a mensagem abaixo em portugues do Brasil, com tom natural, curto e amigavel.\n\nRegras obrigatorias:\n- Mantenha a cidade \"{{ $json.cidade }}\" exatamente como esta.\n- Mantenha a temperatura {{ $json.temperatura }}°C exatamente como esta (nao recalcule, nao arredonde de novo).\n- Comece a frase com o emoji 🌤️.\n- Nao adicione informacoes que nao estejam na mensagem original.\n- Responda SOMENTE com um JSON valido, sem markdown e sem crases, no formato: {\"message\":\"...\",\"ok\":true}\n\nMensagem original: {{ $json.message }}"
+      },
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Reescrever com Gemini (opcional)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        1120,
+        200
+      ],
+      "disabled": true,
+      "notes": "OPCIONAL. Desabilitado por padrao: o n8n repassa a entrada direto para o proximo no, usando o fallback deterministico. Para ativar: cadastre a credencial 'Google Gemini(PaLM) Api' no no de modelo e habilite este no."
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        420
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "GEMINI_CREDENTIAL_ID",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      },
+      "notes": "temperature 0.1 (faixa exigida: 0 a 0.2) para respostas deterministicas."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Consolida a mensagem final vinda de qualquer um dos dois caminhos:\n// - Gemini desabilitado -> o item chega intacto do Code de fallback ($json.message)\n// - Gemini habilitado   -> a saida da chain vem em $json.text\n\nreturn $input.all().map((item) => {\n  const data = item.json;\n  let message = data.message;\n  let ok = data.ok !== false;\n\n  if (typeof data.text === 'string' && data.text.trim() !== '') {\n    const raw = data.text\n      .trim()\n      .replace(/^```(?:json)?/i, '')\n      .replace(/```$/, '')\n      .trim();\n\n    try {\n      const parsed = JSON.parse(raw);\n      if (parsed && typeof parsed.message === 'string' && parsed.message.trim() !== '') {\n        message = parsed.message;\n        ok = parsed.ok !== false;\n      }\n    } catch (e) {\n      message = raw;\n    }\n  }\n\n  return { json: { message, ok } };\n});\n"
+      },
+      "id": "a1b2c3d4-0008-4000-8000-000000000008",
+      "name": "Consolidar Mensagem",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        200
+      ],
+      "notes": "Normaliza a saida dos dois caminhos (fallback ou Gemini) em um unico campo 'message'."
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1b2c3d4-0009-4000-8000-000000000009",
+      "name": "Enviar Sucesso",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1580,
+        200
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "TELEGRAM_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      },
+      "notes": "Sem parse_mode (evita erro de escape com MarkdownV2). appendAttribution desligado."
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "❌ Cidade não encontrada. Use o formato Cidade,UF,BR (ex.: São Paulo,SP,BR).",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1b2c3d4-0010-4000-8000-000000000010",
+      "name": "Enviar Erro",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        900,
+        560
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "TELEGRAM_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      },
+      "notes": "Texto de erro exatamente como no enunciado. chatId referencia o Telegram Trigger pelo nome, pois neste ramo $json e a resposta de erro da API."
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalizar Entrada (queue)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar Entrada (queue)": {
+      "main": [
+        [
+          {
+            "node": "OpenWeather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenWeather": {
+      "main": [
+        [
+          {
+            "node": "Cidade encontrada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cidade encontrada?": {
+      "main": [
+        [
+          {
+            "node": "Formatar Mensagem (fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enviar Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatar Mensagem (fallback)": {
+      "main": [
+        [
+          {
+            "node": "Reescrever com Gemini (opcional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reescrever com Gemini (opcional)": {
+      "main": [
+        [
+          {
+            "node": "Consolidar Mensagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Reescrever com Gemini (opcional)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consolidar Mensagem": {
+      "main": [
+        [
+          {
+            "node": "Enviar Sucesso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false,
+  "versionId": "00000000-0000-4000-8000-000000000000",
+  "meta": {
+    "instanceId": "desafio-fase2-rocketseat"
+  },
+  "tags": []
+}
