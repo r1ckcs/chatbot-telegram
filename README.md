@@ -15,7 +15,7 @@ Desafio da Fase 2 — Pós-graduação em IA e Automação (Rocketseat).
   - [1. Obter a chave da OpenWeather](#1-obter-a-chave-da-openweather)
   - [2. Criar o bot no Telegram](#2-criar-o-bot-no-telegram)
   - [3. Subir o n8n via Docker](#3-subir-o-n8n-via-docker)
-  - [4. Cadastrar a credencial do Telegram no n8n](#4-cadastrar-a-credencial-do-telegram-no-n8n)
+  - [4. Cadastrar as credenciais no n8n](#4-cadastrar-as-credenciais-no-n8n)
   - [5. Importar o workflow](#5-importar-o-workflow)
   - [6. Ativar e testar](#6-ativar-e-testar)
 - [Variáveis de ambiente](#-variáveis-de-ambiente)
@@ -162,13 +162,59 @@ curl -s -o /dev/null -w '%{http_code}\n' https://sua-url.trycloudflare.com/rest/
 
 > **A URL muda a cada restart do `cloudflared`.** Sempre que isso acontecer, repita os dois comandos acima e **reative o Telegram Trigger** para reregistrar o webhook. Para uma URL fixa, veja [Troubleshooting](#-troubleshooting).
 
-### 4. Cadastrar a credencial do Telegram no n8n
+### 4. Cadastrar as credenciais no n8n
+
+As duas credenciais entram por caminhos **diferentes** — e isso é intencional.
+
+#### 4.1 Telegram — credencial da UI
 
 1. No n8n: **Credentials → Add credential → Telegram API**.
 2. Cole o token do @BotFather no campo **Access Token**.
 3. Salve com o nome `Telegram account`.
 
-> O nó Telegram usa **essa credencial da UI**, não a variável `TELEGRAM_BOT_TOKEN` do `.env`. A variável existe apenas para documentação e reprodutibilidade do ambiente.
+Depois de importar o workflow (passo 5), selecione essa credencial nos três nós que a usam: `Telegram Trigger`, `Enviar Sucesso` e `Enviar Erro`.
+
+> O nó Telegram usa **essa credencial da UI**, não a variável `TELEGRAM_BOT_TOKEN` do `.env`. A variável serve para documentação, reprodutibilidade e para os comandos `curl` de diagnóstico deste README.
+
+O n8n guarda a credencial criptografada no volume `n8n_data`, então **ela não aparece no JSON exportado** — o export carrega apenas `id` e `name`.
+
+#### 4.2 OpenWeather — variável de ambiente (não é credencial da UI)
+
+A OpenWeather **não** é cadastrada em *Credentials*. O desafio exige que a chave seja lida por expressão:
+
+```
+appid = {{ $env.OPENWEATHER_API_KEY }}
+```
+
+Por isso ela entra como variável de ambiente do container:
+
+1. Coloque a chave no `.env`:
+
+   ```dotenv
+   OPENWEATHER_API_KEY=sua_chave_de_32_caracteres
+   ```
+
+2. O `docker-compose.yml` já a injeta no container e habilita o acesso a `$env`:
+
+   ```yaml
+   environment:
+     - N8N_BLOCK_ENV_ACCESS_IN_NODE=false   # sem isso, $env retorna vazio
+     - OPENWEATHER_API_KEY=${OPENWEATHER_API_KEY}
+   ```
+
+3. Recrie o container para que ele leia o `.env` atualizado:
+
+   ```bash
+   docker compose up -d n8n
+   ```
+
+4. Confirme que o n8n enxerga a variável:
+
+   ```bash
+   docker exec n8n printenv OPENWEATHER_API_KEY
+   ```
+
+> **Por que não uma credencial do n8n?** O n8n tem credenciais genéricas (*Query Auth*, *Header Auth*) que serviriam para a OpenWeather. Mas o enunciado do desafio pede explicitamente `={{ $env.OPENWEATHER_API_KEY }}` no nó HTTP Request, e `$env` só lê variáveis de ambiente — não credenciais. Daí a escolha, que também é o motivo de o projeto ser self-hosted ([`$env` é bloqueado no n8n Cloud](#-pré-requisitos)).
 
 ### 5. Importar o workflow
 
